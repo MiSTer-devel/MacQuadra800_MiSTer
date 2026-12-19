@@ -152,26 +152,28 @@ dpram #(8, 8) pram_ram (
 	.q_b       (hb_q)
 );
 
+// Not reset with the machine.  The platform holds nreset low until the boot
+// image has landed (MacQuadra800.sv, pram_ready), so every word of that load
+// arrives in reset; with hb_odd_pend held at 0 there, every odd byte of the
+// saved PRAM was dropped at each core start (2026-12-18).
+initial begin
+	hb_odd_pend = 0; hb_odd_addr = 0; hb_odd_data = 0;
+	hb_ph = 0; hb_ph_d = 0; hb_lo = 0; hb_hi = 0; hb_we_d = 0;
+end
 always @(posedge clk) begin
-	if (!nreset) begin
-		hb_odd_pend <= 0; hb_odd_addr <= 0; hb_odd_data <= 0;
-		hb_ph <= 0; hb_ph_d <= 0; hb_lo <= 0; hb_hi <= 0; hb_we_d <= 0;
+	hb_odd_pend <= h_we;
+	if (h_we) begin
+		hb_odd_addr <= h_addr;
+		hb_odd_data <= h_wdata[15:8];
 	end
-	else begin
-		hb_odd_pend <= h_we;
-		if (h_we) begin
-			hb_odd_addr <= h_addr;
-			hb_odd_data <= h_wdata[15:8];
-		end
-		// q_b holds the byte addressed in the previous clock; only an idle
-		// read's byte is captured (a write cycle's read-back is not a word)
-		hb_ph_d <= hb_ph;
-		if (!hb_we) hb_ph <= !hb_ph;
-		hb_we_d <= hb_we;
-		if (!hb_we_d) begin
-			if (hb_ph_d) hb_hi <= hb_q;
-			else         hb_lo <= hb_q;
-		end
+	// q_b holds the byte addressed in the previous clock; only an idle
+	// read's byte is captured (a write cycle's read-back is not a word)
+	hb_ph_d <= hb_ph;
+	if (!hb_we) hb_ph <= !hb_ph;
+	hb_we_d <= hb_we;
+	if (!hb_we_d) begin
+		if (hb_ph_d) hb_hi <= hb_q;
+		else         hb_lo <= hb_q;
 	end
 end
 
