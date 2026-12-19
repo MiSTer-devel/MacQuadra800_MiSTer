@@ -5334,6 +5334,88 @@ always @(posedge clk) begin
 end
 `endif
 
+wire cx_wr_done = (fp_nb <= 4'd4 && fp_n != 4'd0) ||
+                  (fp_nb == 4'd8 && fp_n == 4'd2) ||
+                  (fp_nb == 4'd12 && fp_n == 4'd3);
+//---------------------------------------------------------------------------
+// The shared address of the states that are not on a timing or cycle budget:
+// exception and RTE frames, returns, pushes' A7 commits, FPU and MOVEM.X
+// beats, MOVE16, MOVEP, bit fields, MOVES/CAS.  Each of them used to spell
+// out its own base + offset in its mrd/mwr/rfw call, and the memory-address
+// and register-write selectors grew a leg (and usually an adder) per call:
+// 159:1 and 175:1 muxes, 2,300 and 900 LEs.  One base mux, one offset mux
+// and one adder serve them all.  cx is a function of registered state only,
+// and no state uses it for a memory address and a register value at once.
+// cxv() returns cx and, in simulation, checks it against the address the
+// call site means.  (2026-12-19)
+//---------------------------------------------------------------------------
+reg [31:0] cx_base;
+reg [10:0] cx_off;                // signed
+always @(*) begin
+	cx_base = t_a;
+	cx_off  = 11'd0;
+	case (state)
+		S_AERR_WR:  begin cx_base = aer_sp; cx_off = (aer_idx == 5'd30) ? 11'd0 : {5'd0, aer_idx, 1'b0}; end
+		S_EXC1:     begin cx_base = dbg_a7; cx_off = 11'd0 - exc_fsize[10:0]; end
+		S_EXC2:     begin cx_base = exc_sp; cx_off = 11'd2; end
+		S_EXC3:     begin cx_base = exc_sp; cx_off = 11'd6; end
+		S_EXC4:     begin cx_base = exc_sp; cx_off = 11'd8; end
+		S_EXC4B:    begin cx_base = exc_sp; cx_off = 11'd12; end
+		S_EXC5:     cx_base = exc_sp;
+		S_EXC_VEC:  begin cx_base = vbr; cx_off = {1'b0, exc_vec, 2'b00}; end
+		S_RTE_SR:   cx_base = dbg_a7;
+		S_RTE_PC:   begin cx_base = dbg_a7; cx_off = 11'd2; end
+		S_RTE_FMT:  begin cx_base = dbg_a7; cx_off = 11'd6; end
+		S_RTE_FIN:  begin cx_base = dbg_a7;
+		                  cx_off = (m_val[14:13] == 2'b00) ? 11'd8 :
+		                           (m_val[14:12] == 3'd4)  ? 11'd16 : 11'd12; end
+		S_RTE_SSW:  begin cx_base = dbg_a7; cx_off = m_val[12] ? 11'd8 : 11'd60; end
+		S_RTE_EA:   begin cx_base = dbg_a7; cx_off = 11'd60; end
+		S_RET2:     begin cx_base = dbg_a7; cx_off = (ret_kind == RK_RTR) ? 11'd2 : 11'd4; end
+		S_RET3:     begin cx_base = dbg_a7; cx_off = 11'd6; end
+		S_BSR_PUSH, S_JSR2, S_PEA1, S_PEA2:
+		            begin cx_base = dbg_a7; cx_off = 11'h7FC; end
+		S_LEA1, S_MOVES2, S_MOVES_WR, S_CHK2_B, S_CAS2, S_FREST1:
+		            cx_base = ea_addr;
+		S_FREST2:   begin cx_base = ea_addr; cx_off = 11'd4; end
+		S_FSAVE1:   begin cx_base = ea_addr;
+		                  cx_off = !fpu_fstate_unimp ? 11'd0 :
+		                           fpu_fstate_busy   ? 11'd0 - 11'd96 :
+		                           11'd4 - FPU_UNIMP_BYTES[10:0]; end
+		S_FSAVE_B, S_FREST_B, S_FREST_BD:
+		            cx_off = {4'd0, fpb_n, 2'b00};
+		S_FPU_RD:   cx_off = {5'd0, fp_n, 2'b00};
+		S_FPU_WR:   cx_off = cx_wr_done ? (fp_ea_pd ? 11'd0 : {4'd0, fp_adj}) : {5'd0, fp_n, 2'b00};
+		S_FPU_GO:   cx_off = fp_ea_pd ? 11'd0 : {4'd0, fp_adj};
+		S_FPU_CR:   cx_off = (fp_creg == 3'd0 && fp_ea_pd) ? 11'd0 - {4'd0, fp_adj} : 11'd0;
+		S_FPU_MVM:  cx_off = (fp_list == 8'd0 && fp_ea_pd) ? 11'd0 - {4'd0, fp_adj} : 11'd0;
+		S_FPU_MVM2: cx_off = (fp_n == 4'd3) ? (11'd12 - (fp_ea_pd ? {4'd0, fp_adj} : 11'd0))
+		                                    : {7'd0, fp_n[1:0], 2'b00};
+		S_CAS2_2, S_CAS2_W3: cx_base = t_b;
+		S_M16_RD:   begin cx_base = m16_src; cx_off = {7'd0, m16_idx, 2'b00}; end
+		S_M16_WR:   begin cx_base = m16_dst; cx_off = {7'd0, m16_idx, 2'b00}; end
+		S_M16_INC:  begin cx_base = m16_an; cx_off = 11'd16; end
+		S_M16_INC2: begin cx_base = t_b; cx_off = 11'd16; end
+		S_MOVEP_WR, S_MOVEP_RD:
+		            begin cx_base = mp_addr; cx_off = {8'd0, mp_idx[1:0], 1'b0}; end
+		S_BF_MEM1, S_BF_WR2:
+		            begin cx_base = bf_addr; cx_off = (bf_span == 3'd3) ? 11'd2 : 11'd4; end
+		S_BF_WR1:   cx_base = bf_addr;
+		default: ;
+	endcase
+end
+wire [31:0] cx = cx_base + {{21{cx_off[10]}}, cx_off};
+function [31:0] cxv;
+	input [31:0] want;
+	begin
+		cxv = cx;
+		// synthesis translate_off
+		if (want !== cx)
+			$display("AP040 cxv: shared address %h differs from the site's %h in state %0d", cx, want, state);
+		// synthesis translate_on
+	end
+endfunction
+
 always @(posedge clk) begin
 	// Combinational carriers, valid only inside this block: the fetch queue's
 	// fill engine runs after the case statement and has to see what the case
@@ -6779,13 +6861,13 @@ always @(posedge clk) begin
 
 			S_AERR_WR: begin
 				if (aer_idx == 5'd30) begin
-					rfw(4'd15, aer_sp);
+					rfw(4'd15, cxv(aer_sp));
 					exc_vec <= `AP040_VEC_BUSERR;
 					state <= S_EXC_VEC;
 				end
 				else begin
 					aer_idx <= aer_idx + 5'd1;
-					mwr(aer_sp + {26'd0, aer_idx, 1'b0}, `AP040_SZ_W,
+					mwr(cxv(aer_sp + {26'd0, aer_idx, 1'b0}), `AP040_SZ_W,
 					    {16'd0, aerr_word(aer_idx)}, S_AERR_WR);
 				end
 			end
@@ -6801,28 +6883,28 @@ always @(posedge clk) begin
 
 			S_EXC1: begin
 				exc_sp <= dbg_a7 - exc_fsize;
-				mwr(dbg_a7 - exc_fsize,
+				mwr(cxv(dbg_a7 - exc_fsize),
 				    `AP040_SZ_W, {16'd0, sr_saved}, S_EXC2);
 			end
 
-			S_EXC2: mwr(exc_sp + 32'd2, `AP040_SZ_L, exc_spc, S_EXC3);
+			S_EXC2: mwr(cxv(exc_sp + 32'd2), `AP040_SZ_L, exc_spc, S_EXC3);
 
-			S_EXC3: mwr(exc_sp + 32'd6, `AP040_SZ_W,
+			S_EXC3: mwr(cxv(exc_sp + 32'd6), `AP040_SZ_W,
 			            {16'd0, exc_fmt, 2'b00, exc_vec, 2'b00},
 			            (exc_fmt == 4'd2 || exc_fmt == 4'd3 ||
 			             exc_fmt == 4'd4) ? S_EXC4 : S_EXC5);
 
 			// Formats $2/$3 carry one additional longword.  Format $4,
 			// recognized only by LC/EC configurations, carries two.
-			S_EXC4: mwr(exc_sp + 32'd8, `AP040_SZ_L, exc_addr,
+			S_EXC4: mwr(cxv(exc_sp + 32'd8), `AP040_SZ_L, exc_addr,
 			            (exc_fmt == 4'd4) ? S_EXC4B : S_EXC5);
 
-			S_EXC4B: mwr(exc_sp + 32'd12, `AP040_SZ_L, pc_i, S_EXC5);
+			S_EXC4B: mwr(cxv(exc_sp + 32'd12), `AP040_SZ_L, pc_i, S_EXC5);
 
 			S_EXC5: begin
 				// this A7 write commits on the next ce edge, while SR.M is
 				// still set for the master stack case
-				rfw(4'd15, exc_sp);
+				rfw(4'd15, cxv(exc_sp));
 				if (exc_is_irq && sr[12] && !exc_pass2) state <= S_EXC6;
 				else state <= S_EXC_VEC;
 			end
@@ -6842,7 +6924,7 @@ always @(posedge clk) begin
 				state <= S_EXC1;
 			end
 
-			S_EXC_VEC: mrd(vbr + {22'd0, exc_vec, 2'b00}, `AP040_SZ_L, S_EXC_JMP);
+			S_EXC_VEC: mrd(cxv(vbr + {22'd0, exc_vec, 2'b00}), `AP040_SZ_L, S_EXC_JMP);
 
 			S_EXC_JMP: begin
 				if (m_val[0]) begin
@@ -6898,20 +6980,20 @@ always @(posedge clk) begin
 			//------------------------------------------------------------- RTE
 			S_RTE_SR: begin
 				mm_resume <= 0;
-				mrd(dbg_a7, `AP040_SZ_W, S_RTE_PC);
+				mrd(cxv(dbg_a7), `AP040_SZ_W, S_RTE_PC);
 			end
-			S_RTE_PC:  begin rte_sr <= m_val[15:0]; mrd(dbg_a7 + 32'd2, `AP040_SZ_L, S_RTE_FMT); end
-			S_RTE_FMT: begin rte_pc <= m_val; mrd(dbg_a7 + 32'd6, `AP040_SZ_W, S_RTE_FIN); end
+			S_RTE_PC:  begin rte_sr <= m_val[15:0]; mrd(cxv(dbg_a7 + 32'd2), `AP040_SZ_L, S_RTE_FMT); end
+			S_RTE_FMT: begin rte_pc <= m_val; mrd(cxv(dbg_a7 + 32'd6), `AP040_SZ_W, S_RTE_FIN); end
 
 			S_RTE_FIN: begin
 				case (m_val[15:12])
 					4'd0, 4'd1: begin
-						rfw(4'd15, dbg_a7 + 32'd8);
+						rfw(4'd15, cxv(dbg_a7 + 32'd8));
 						ret_kind <= {1'b0, m_val[12]};  // reuse: bit0 = again
 						state <= S_RTE_FIN2;
 					end
 					4'd2, 4'd3: begin
-						rfw(4'd15, dbg_a7 + 32'd12);
+						rfw(4'd15, cxv(dbg_a7 + 32'd12));
 						ret_kind <= 2'b00;
 						state <= S_RTE_FIN2;
 					end
@@ -6921,22 +7003,22 @@ always @(posedge clk) begin
 						if (AP040_HAS_FPU != 0)
 							exc(`AP040_VEC_FMTERR, 4'd0, pc_i, 32'd0);
 						else begin
-							rfw(4'd15, dbg_a7 + 32'd16);
+							rfw(4'd15, cxv(dbg_a7 + 32'd16));
 							ret_kind <= 2'b00;
 							state <= S_RTE_FIN2;
 						end
 					end
 					4'd7: begin
-						mrd(dbg_a7 + 32'd12, `AP040_SZ_W, S_RTE_SSW);
+						mrd(cxv(dbg_a7 + 32'd12), `AP040_SZ_W, S_RTE_SSW);
 					end
 					default: exc(`AP040_VEC_FMTERR, 4'd0, pc_i, 32'd0);
 				endcase
 			end
 
 			S_RTE_SSW: begin
-				if (m_val[12]) mrd(dbg_a7 + 32'd8, `AP040_SZ_L, S_RTE_EA);
+				if (m_val[12]) mrd(cxv(dbg_a7 + 32'd8), `AP040_SZ_L, S_RTE_EA);
 				else begin
-					rfw(4'd15, dbg_a7 + 32'd60);
+					rfw(4'd15, cxv(dbg_a7 + 32'd60));
 					ret_kind <= 2'b00;
 					state <= S_RTE_FIN2;
 				end
@@ -6945,7 +7027,7 @@ always @(posedge clk) begin
 			S_RTE_EA: begin
 				mm_start_ea <= m_val;
 				mm_resume <= 1;
-				rfw(4'd15, dbg_a7 + 32'd60);
+				rfw(4'd15, cxv(dbg_a7 + 32'd60));
 				ret_kind <= 2'b00;
 				state <= S_RTE_FIN2;
 			end
@@ -7015,7 +7097,7 @@ always @(posedge clk) begin
 				case (ret_kind)
 					RK_RTR: begin
 						sr[4:0] <= m_val[4:0];
-						mrd(dbg_a7 + 32'd2, `AP040_SZ_L, S_RET3);
+						mrd(cxv(dbg_a7 + 32'd2), `AP040_SZ_L, S_RET3);
 					end
 					// odd return address: the 68040 backs the pop out of A7
 					// before taking the address error (gencpu cpu_level>=4
@@ -7026,7 +7108,7 @@ always @(posedge clk) begin
 						go_pc(m_val);
 					end
 					default: begin
-						if (!m_val[0]) rfw(4'd15, dbg_a7 + 32'd4);
+						if (!m_val[0]) rfw(4'd15, cxv(dbg_a7 + 32'd4));
 						go_pc(m_val);
 					end
 				endcase
@@ -7048,7 +7130,7 @@ always @(posedge clk) begin
 					    {m_val[31:1], 1'b0});
 				end
 				else begin
-					rfw(4'd15, dbg_a7 + 32'd6);
+					rfw(4'd15, cxv(dbg_a7 + 32'd6));
 					go_pc(m_val);
 				end
 			end
@@ -7071,7 +7153,7 @@ always @(posedge clk) begin
 			end
 
 			S_BSR_PUSH: begin
-				rfw(4'd15, dbg_a7 - 32'd4);
+				rfw(4'd15, cxv(dbg_a7 - 32'd4));
 				go_pc(br_tgt);
 			end
 
@@ -7157,19 +7239,19 @@ always @(posedge clk) begin
 			// fetch_next, does not clear it, and a fetch fault at the
 			// target must not roll A7 back past the push.
 			S_JSR2: begin
-				rfw(4'd15, dbg_a7 - 32'd4);
+				rfw(4'd15, cxv(dbg_a7 - 32'd4));
 				go_pc(br_tgt);
 			end
 
 			S_LEA1: begin
-				rfw({1'b1, d_reg9}, ea_addr);
+				rfw({1'b1, d_reg9}, cxv(ea_addr));
 				fetch_next;
 			end
 
-			S_PEA1: mwr(dbg_a7 - 32'd4, `AP040_SZ_L, ea_addr, S_PEA2);
+			S_PEA1: mwr(cxv(dbg_a7 - 32'd4), `AP040_SZ_L, ea_addr, S_PEA2);
 
 			S_PEA2: begin
-				rfw(4'd15, dbg_a7 - 32'd4);
+				rfw(4'd15, cxv(dbg_a7 - 32'd4));
 				fetch_next;
 			end
 
@@ -7378,7 +7460,7 @@ always @(posedge clk) begin
 						default:      byv = mp_val[7:0];
 					endcase
 					mp_idx <= mp_idx + 3'd1;
-					mwr(mp_addr + {28'd0, mp_idx[1:0], 1'b0}, `AP040_SZ_B,
+					mwr(cxv(mp_addr + {28'd0, mp_idx[1:0], 1'b0}), `AP040_SZ_B,
 					    {24'd0, byv}, S_MOVEP_WR);
 				end
 			end
@@ -7396,7 +7478,7 @@ always @(posedge clk) begin
 				end
 				else begin
 					mp_idx <= mp_idx + 3'd1;
-					mrd(mp_addr + {28'd0, mp_idx[1:0], 1'b0}, `AP040_SZ_B, S_MOVEP_RD);
+					mrd(cxv(mp_addr + {28'd0, mp_idx[1:0], 1'b0}), `AP040_SZ_B, S_MOVEP_RD);
 				end
 			end
 
@@ -7478,13 +7560,13 @@ always @(posedge clk) begin
 				else begin
 					rr_b <= {x_ext[15], x_ext[14:12]};   // old value for merge
 					fc_ovr_v <= 1; fc_ovr <= sfc;
-					mrd(ea_addr, op_size, S_MOVES_RD);
+					mrd(cxv(ea_addr), op_size, S_MOVES_RD);
 				end
 			end
 
 			S_MOVES_WR: begin
 				fc_ovr_v <= 1; fc_ovr <= dfc;
-				mwr(ea_addr, op_size, rf_rdata_a, S_NEXT);
+				mwr(cxv(ea_addr), op_size, rf_rdata_a, S_NEXT);
 			end
 
 			S_MOVES_RD: begin
@@ -7545,7 +7627,7 @@ always @(posedge clk) begin
 
 			S_CHK2_B: begin
 				dst_addr <= ea_addr;
-				mrd(ea_addr, op_size, S_CHK2_C);
+				mrd(cxv(ea_addr), op_size, S_CHK2_C);
 			end
 
 			S_CHK2_C: begin
@@ -7611,7 +7693,7 @@ always @(posedge clk) begin
 
 			S_CAS2_2: begin
 				bf_w1 <= m_val;                  // first memory operand
-				mrd(t_b, op_size, S_CAS2_3);
+				mrd(cxv(t_b), op_size, S_CAS2_3);
 			end
 
 			S_CAS2_3: begin
@@ -7651,9 +7733,9 @@ always @(posedge clk) begin
 				else state <= S_CAS2_F;
 			end
 
-			S_CAS2_W2: mwr(t_a, op_size, rf_rdata_a, S_CAS2_W3);
+			S_CAS2_W2: mwr(cxv(t_a), op_size, rf_rdata_a, S_CAS2_W3);
 
-			S_CAS2_W3: mwr(t_b, op_size, rf_rdata_b, S_NEXT);
+			S_CAS2_W3: mwr(cxv(t_b), op_size, rf_rdata_b, S_NEXT);
 
 			S_CAS2_F: begin
 				rfw({1'b0, x_ext[18:16]}, merge_sz(cas_dc, bf_w1, op_size));
@@ -7693,7 +7775,7 @@ always @(posedge clk) begin
 					fpu_pend_exc <= 0;
 					t_a <= (ea_mode == 3'b100) ? ea_addr - 32'd96 : ea_addr;
 					if (ea_mode == 3'b100)
-						rfw({1'b1, ea_rn}, ea_addr - 32'd96);
+						rfw({1'b1, ea_rn}, cxv(ea_addr - 32'd96));
 					fp_frame_busy <= 1;
 					fpb_n <= 0;
 					state <= S_FSAVE_B;
@@ -7708,12 +7790,12 @@ always @(posedge clk) begin
 					t_a <= (ea_mode == 3'b100) ? ea_addr - 32'd96
 					                           : ea_addr - {25'd0, FPU_UNIMP_HDR, 2'b00};
 					if (ea_mode == 3'b100)
-						rfw({1'b1, ea_rn}, ea_addr - (FPU_UNIMP_BYTES - 32'd4));
+						rfw({1'b1, ea_rn}, cxv(ea_addr - (FPU_UNIMP_BYTES - 32'd4)));
 					fp_frame_busy <= 0;
 					fpb_n <= FPU_UNIMP_HDR;
 					state <= S_FSAVE_B;
 				end
-				else mwr(ea_addr, `AP040_SZ_L,
+				else mwr(cxv(ea_addr), `AP040_SZ_L,
 				             fpu_used ? FPU_IDLE_HEADER : 32'h0000_0000, S_NEXT);
 			end
 
@@ -7727,7 +7809,7 @@ always @(posedge clk) begin
 					fetch_next;
 				end
 				else begin
-					mwr(t_a + {25'd0, fpb_n, 2'b00}, `AP040_SZ_L,
+					mwr(cxv(t_a + {25'd0, fpb_n, 2'b00}), `AP040_SZ_L,
 					    !fp_frame_busy && fpb_n == FPU_UNIMP_HDR ? FPU_UNIMP_HEADER :
 					    fp_frame_busy && fpb_n == 5'd0 ? FPU_BUSY_HEADER : fpu_frame_rd,
 					    S_FSAVE_B);
@@ -7737,7 +7819,7 @@ always @(posedge clk) begin
 
 			S_FREST1:
 				if (fpu_bg) state <= S_FREST1;       // wait for background op
-				else mrd(ea_addr, `AP040_SZ_L, S_FREST2);
+				else mrd(cxv(ea_addr), `AP040_SZ_L, S_FREST2);
 
 			S_FREST2: begin
 				// version byte 0 = NULL frame: reset the FPU state.
@@ -7767,13 +7849,13 @@ always @(posedge clk) begin
 					fp_frame_busy <= 0;
 					fpb_n <= FPU_UNIMP_HDR + 5'd1;
 					t_a <= ea_addr + 32'd4 - {25'd0, FPU_UNIMP_HDR, 2'b00};
-					mrd(ea_addr + 32'd4, `AP040_SZ_L, S_FREST_B);
+					mrd(cxv(ea_addr + 32'd4), `AP040_SZ_L, S_FREST_B);
 				end
 				else if (m_val == FPU_BUSY_HEADER) begin
 					fp_frame_busy <= 1;
 					fpb_n <= 5'd1;
 					t_a <= ea_addr + 32'd4;
-					mrd(ea_addr + 32'd4, `AP040_SZ_L, S_FREST_B);
+					mrd(cxv(ea_addr + 32'd4), `AP040_SZ_L, S_FREST_B);
 				end
 				else exc(`AP040_VEC_FMTERR, 4'd0, pc_i, 32'd0);
 			end
@@ -7784,7 +7866,7 @@ always @(posedge clk) begin
 				if (fpb_n == 5'd24) state <= S_FREST_BD;
 				else begin
 					fpb_n <= fpb_n + 5'd1;
-					mrd(t_a + {25'd0, fpb_n, 2'b00}, `AP040_SZ_L, S_FREST_B);
+					mrd(cxv(t_a + {25'd0, fpb_n, 2'b00}), `AP040_SZ_L, S_FREST_B);
 				end
 			end
 
@@ -7792,7 +7874,7 @@ always @(posedge clk) begin
 				// (An)+: both frames end at t_a + 4*24 (fpb_n is still 24),
 				// the loop's own address adder
 				if (ea_mode == 3'b011)
-					rfw({1'b1, ea_rn}, t_a + {25'd0, fpb_n, 2'b00});
+					rfw({1'b1, ea_rn}, cxv(t_a + {25'd0, fpb_n, 2'b00}));
 				fpu_frestore_unimp <= 1;
 				// CU_SAVEPC=$fe resumes the prepared arithmetic command.
 				// Wait through the existing background interlock before the
@@ -8223,11 +8305,11 @@ always @(posedge clk) begin
 				end
 				else begin
 					if (fp_nb == 4'd1)
-						mrd(t_a, `AP040_SZ_B, S_FPU_RD);
+						mrd(cxv(t_a), `AP040_SZ_B, S_FPU_RD);
 					else if (fp_nb == 4'd2)
-						mrd(t_a, `AP040_SZ_W, S_FPU_RD);
+						mrd(cxv(t_a), `AP040_SZ_W, S_FPU_RD);
 					else
-						mrd(t_a + {26'd0, fp_n, 2'b00}, `AP040_SZ_L, S_FPU_RD);
+						mrd(cxv(t_a + {26'd0, fp_n, 2'b00}), `AP040_SZ_L, S_FPU_RD);
 					fp_n <= fp_n + 4'd1;
 				end
 			end
@@ -8259,15 +8341,15 @@ always @(posedge clk) begin
 				// takes it back (mmufixup).  Withholding it left the
 				// handler pointed at an operand already consumed.
 				if (fpu_unimp) begin
-					if (fp_ea_pd) rfw({1'b1, d_rn}, t_a);
+					if (fp_ea_pd) rfw({1'b1, d_rn}, cxv(t_a));
 					else if (fp_ea_pi)
-						rfw({1'b1, d_rn}, t_a + {25'd0, fp_adj});
+						rfw({1'b1, d_rn}, cxv(t_a + {25'd0, fp_adj}));
 					go_fp_unimp;
 				end
 				else if (fpu_unsupp) begin
-					if (fp_ea_pd) rfw({1'b1, d_rn}, t_a);
+					if (fp_ea_pd) rfw({1'b1, d_rn}, cxv(t_a));
 					else if (fp_ea_pi)
-						rfw({1'b1, d_rn}, t_a + {25'd0, fp_adj});
+						rfw({1'b1, d_rn}, cxv(t_a + {25'd0, fp_adj}));
 					go_fp_unsupp(fp_st, 1'b0, fp_ea_v,
 					               fp_ea_v ? t_a : 32'd0);
 				end
@@ -8281,16 +8363,16 @@ always @(posedge clk) begin
 					// integer execution.  Post-increment/-decrement address
 					// register updates do not depend on the result.
 					fpu_bg <= 1;
-					if (fp_ea_pd) rfw({1'b1, d_rn}, t_a);
+					if (fp_ea_pd) rfw({1'b1, d_rn}, cxv(t_a));
 					else if (fp_ea_pi)
-						rfw({1'b1, d_rn}, t_a + {25'd0, fp_adj});
+						rfw({1'b1, d_rn}, cxv(t_a + {25'd0, fp_adj}));
 					fetch_next;
 				end
 				else if (fpu_done) begin
 					if (!fp_st) begin
-						if (fp_ea_pd) rfw({1'b1, d_rn}, t_a);
+						if (fp_ea_pd) rfw({1'b1, d_rn}, cxv(t_a));
 						else if (fp_ea_pi)
-							rfw({1'b1, d_rn}, t_a + {25'd0, fp_adj});
+							rfw({1'b1, d_rn}, cxv(t_a + {25'd0, fp_adj}));
 						fetch_next;
 					end
 					else if (fpu_exc_req &&
@@ -8306,9 +8388,9 @@ always @(posedge clk) begin
 						// (An)+/-(An) update still commits: the instruction
 						// completed, only the store is suppressed.
 						fpu_req <= 0;
-						if (fp_ea_pd) rfw({1'b1, d_rn}, t_a);
+						if (fp_ea_pd) rfw({1'b1, d_rn}, cxv(t_a));
 						else if (fp_ea_pi)
-							rfw({1'b1, d_rn}, t_a + {25'd0, fp_adj});
+							rfw({1'b1, d_rn}, cxv(t_a + {25'd0, fp_adj}));
 						exc(fpu_exc_vec, 4'd3, pc,
 						    (d_mode == 3'b000) ? 32'd0 : t_a);
 					end
@@ -8355,9 +8437,9 @@ always @(posedge clk) begin
 				if ((fp_nb <= 4'd4 && fp_n != 4'd0) ||
 				    (fp_nb == 4'd8 && fp_n == 4'd2) ||
 				    (fp_nb == 4'd12 && fp_n == 4'd3)) begin
-					if (fp_ea_pd) rfw({1'b1, d_rn}, t_a);
+					if (fp_ea_pd) rfw({1'b1, d_rn}, cxv(t_a));
 					else if (fp_ea_pi)
-						rfw({1'b1, d_rn}, t_a + {25'd0, fp_adj});
+						rfw({1'b1, d_rn}, cxv(t_a + {25'd0, fp_adj}));
 					if (fp_st_epend) begin
 						// post-instruction delivery of the enabled store
 						// exception, after the destination was written
@@ -8368,9 +8450,9 @@ always @(posedge clk) begin
 				end
 				else begin
 					if (fp_nb == 4'd1)
-						mwr(t_a, `AP040_SZ_B, {24'd0, fpu_dout[95:88]}, S_FPU_WR);
+						mwr(cxv(t_a), `AP040_SZ_B, {24'd0, fpu_dout[95:88]}, S_FPU_WR);
 					else if (fp_nb == 4'd2)
-						mwr(t_a, `AP040_SZ_W, {16'd0, fpu_dout[95:80]}, S_FPU_WR);
+						mwr(cxv(t_a), `AP040_SZ_W, {16'd0, fpu_dout[95:80]}, S_FPU_WR);
 					else begin : fp_wrl
 						reg [31:0] wv;
 						case (fp_n)
@@ -8378,7 +8460,7 @@ always @(posedge clk) begin
 							4'd1: wv = fpu_dout[63:32];
 							default: wv = fpu_dout[31:0];
 						endcase
-						mwr(t_a + {26'd0, fp_n, 2'b00}, `AP040_SZ_L, wv, S_FPU_WR);
+						mwr(cxv(t_a + {26'd0, fp_n, 2'b00}), `AP040_SZ_L, wv, S_FPU_WR);
 					end
 					fp_n <= fp_n + 4'd1;
 				end
@@ -8419,7 +8501,7 @@ always @(posedge clk) begin
 					rfw({d_mode[0], d_rn}, fpu_crrd);
 					fetch_next;
 				end
-				else mwr(t_a, `AP040_SZ_L, fpu_crrd, S_FPU_CR);
+				else mwr(cxv(t_a), `AP040_SZ_L, fpu_crrd, S_FPU_CR);
 			end
 
 			S_FPU_CR: begin : fp_cr
@@ -8434,8 +8516,8 @@ always @(posedge clk) begin
 					fp_n <= 0;
 				end
 				else if (fp_creg == 3'd0) begin
-					if (fp_ea_pd) rfw({1'b1, d_rn}, t_a - {25'd0, fp_adj});
-					else if (fp_ea_pi) rfw({1'b1, d_rn}, t_a);
+					if (fp_ea_pd) rfw({1'b1, d_rn}, cxv(t_a - {25'd0, fp_adj}));
+					else if (fp_ea_pi) rfw({1'b1, d_rn}, cxv(t_a));
 					fetch_next;
 				end
 				else begin
@@ -8445,7 +8527,7 @@ always @(posedge clk) begin
 					                        {fp_creg[2:1], 1'b0};
 					fp_n <= 4'd1;
 					if (fp_st) state <= S_FPU_CR2;   // wait for crrd
-					else mrd(t_a, `AP040_SZ_L, S_FPU_CR);
+					else mrd(cxv(t_a), `AP040_SZ_L, S_FPU_CR);
 				end
 			end
 
@@ -8466,8 +8548,8 @@ always @(posedge clk) begin
 					end
 					if (!found) begin
 						if (fp_ea_pd)
-							rfw({1'b1, d_rn}, t_a - {25'd0, fp_adj});
-						else if (fp_ea_pi) rfw({1'b1, d_rn}, t_a);
+							rfw({1'b1, d_rn}, cxv(t_a - {25'd0, fp_adj}));
+						else if (fp_ea_pi) rfw({1'b1, d_rn}, cxv(t_a));
 					fetch_next;
 				end
 				else begin
@@ -8482,7 +8564,7 @@ always @(posedge clk) begin
 					if (!fp_st) begin
 						// P227: a load's first longword goes out from here
 						// (no register read to set up; hinted by hint_fpu_mvm0)
-						mrd(t_a, `AP040_SZ_L, S_FPU_MVM3);
+						mrd(cxv(t_a), `AP040_SZ_L, S_FPU_MVM3);
 						fp_n <= 4'd1;
 					end
 					else begin
@@ -8504,8 +8586,8 @@ always @(posedge clk) begin
 						// P226: the last register -- finish here as S_FPU_MVM
 						// would a clock later (t_a has not advanced yet)
 						if (fp_ea_pd)
-							rfw({1'b1, d_rn}, t_a + 32'd12 - {25'd0, fp_adj});
-						else if (fp_ea_pi) rfw({1'b1, d_rn}, t_a + 32'd12);
+							rfw({1'b1, d_rn}, cxv(t_a + 32'd12 - {25'd0, fp_adj}));
+						else if (fp_ea_pi) rfw({1'b1, d_rn}, cxv(t_a + 32'd12));
 						fetch_next;
 					end
 					else state <= S_FPU_MVM;
@@ -8518,10 +8600,10 @@ always @(posedge clk) begin
 						default: wv = fpu_fmrd[31:0];
 					endcase
 					if (fp_st)
-						mwr(t_a + {28'd0, fp_n[1:0], 2'b00}, `AP040_SZ_L, wv,
+						mwr(cxv(t_a + {28'd0, fp_n[1:0], 2'b00}), `AP040_SZ_L, wv,
 						    S_FPU_MVM3);
 					else
-						mrd(t_a + {28'd0, fp_n[1:0], 2'b00}, `AP040_SZ_L,
+						mrd(cxv(t_a + {28'd0, fp_n[1:0], 2'b00}), `AP040_SZ_L,
 						    S_FPU_MVM3);
 					fp_n <= fp_n + 4'd1;
 				end
@@ -8689,7 +8771,7 @@ always @(posedge clk) begin
 				state <= S_M16_RD;
 			end
 
-			S_M16_RD: mrd(m16_src + {28'd0, m16_idx, 2'b00}, `AP040_SZ_L, S_M16_RD2);
+			S_M16_RD: mrd(cxv(m16_src + {28'd0, m16_idx, 2'b00}), `AP040_SZ_L, S_M16_RD2);
 
 			S_M16_RD2: begin
 				m16buf[m16_idx] <= m_val;
@@ -8703,7 +8785,7 @@ always @(posedge clk) begin
 				end
 			end
 
-			S_M16_WR: mwr(m16_dst + {28'd0, m16_idx, 2'b00}, `AP040_SZ_L,
+			S_M16_WR: mwr(cxv(m16_dst + {28'd0, m16_idx, 2'b00}), `AP040_SZ_L,
 			              m16buf[m16_idx], S_M16_WR2);
 
 			S_M16_WR2: begin
@@ -8717,11 +8799,11 @@ always @(posedge clk) begin
 			S_M16_INC: begin
 				case (m16_form)
 					3'd0, 3'd1: begin  // (An)+ forms
-						rfw({1'b1, d_rn}, m16_an + 32'd16);
+						rfw({1'b1, d_rn}, cxv(m16_an + 32'd16));
 						fetch_next;
 					end
 					3'd4: begin
-						rfw({1'b1, d_rn}, m16_an + 32'd16);
+						rfw({1'b1, d_rn}, cxv(m16_an + 32'd16));
 						if (m16_dst_rn != d_rn) state <= S_M16_INC2;
 						else fetch_next;
 					end
@@ -8730,7 +8812,7 @@ always @(posedge clk) begin
 			end
 
 			S_M16_INC2: begin
-				rfw({1'b1, m16_dst_rn}, t_b + 32'd16);
+				rfw({1'b1, m16_dst_rn}, cxv(t_b + 32'd16));
 				fetch_next;
 			end
 
@@ -8807,8 +8889,8 @@ always @(posedge clk) begin
 				endcase
 				bf_w2 <= 8'd0;
 				bf_du <= rf_rdata_b;
-				if (bf_span == 3'd3) mrd(bf_addr + 32'd2, `AP040_SZ_B, S_BF_MEM2);
-				else if (bf_span == 3'd5) mrd(bf_addr + 32'd4, `AP040_SZ_B, S_BF_MEM2);
+				if (bf_span == 3'd3) mrd(cxv(bf_addr + 32'd2), `AP040_SZ_B, S_BF_MEM2);
+				else if (bf_span == 3'd5) mrd(cxv(bf_addr + 32'd4), `AP040_SZ_B, S_BF_MEM2);
 				else state <= S_BF_EXECM;
 			end
 
@@ -8879,19 +8961,19 @@ always @(posedge clk) begin
 
 			S_BF_WR1: begin
 				case (bf_span)
-					3'd1: mwr(bf_addr, `AP040_SZ_B, {24'd0, bf_w1[31:24]}, S_NEXT);
-					3'd2: mwr(bf_addr, `AP040_SZ_W, {16'd0, bf_w1[31:16]}, S_NEXT);
-					3'd3: mwr(bf_addr, `AP040_SZ_W, {16'd0, bf_w1[31:16]}, S_BF_WR2);
-					3'd4: mwr(bf_addr, `AP040_SZ_L, bf_w1, S_NEXT);
-					default: mwr(bf_addr, `AP040_SZ_L, bf_w1, S_BF_WR2);
+					3'd1: mwr(cxv(bf_addr), `AP040_SZ_B, {24'd0, bf_w1[31:24]}, S_NEXT);
+					3'd2: mwr(cxv(bf_addr), `AP040_SZ_W, {16'd0, bf_w1[31:16]}, S_NEXT);
+					3'd3: mwr(cxv(bf_addr), `AP040_SZ_W, {16'd0, bf_w1[31:16]}, S_BF_WR2);
+					3'd4: mwr(cxv(bf_addr), `AP040_SZ_L, bf_w1, S_NEXT);
+					default: mwr(cxv(bf_addr), `AP040_SZ_L, bf_w1, S_BF_WR2);
 				endcase
 			end
 
 			S_BF_WR2: begin
 				if (bf_span == 3'd3)
-					mwr(bf_addr + 32'd2, `AP040_SZ_B, {24'd0, bf_w1[15:8]}, S_NEXT);
+					mwr(cxv(bf_addr + 32'd2), `AP040_SZ_B, {24'd0, bf_w1[15:8]}, S_NEXT);
 				else
-					mwr(bf_addr + 32'd4, `AP040_SZ_B, {24'd0, bf_w2}, S_NEXT);
+					mwr(cxv(bf_addr + 32'd4), `AP040_SZ_B, {24'd0, bf_w2}, S_NEXT);
 			end
 
 			//------------------------------------------------------------ CAS
@@ -8904,7 +8986,7 @@ always @(posedge clk) begin
 				dst_addr <= ea_addr;
 				rr_a <= {1'b0, x_ext[2:0]};   // Dc
 				rr_b <= {1'b0, x_ext[8:6]};   // Du
-				mrd(ea_addr, op_size, S_CAS3);
+				mrd(cxv(ea_addr), op_size, S_CAS3);
 			end
 
 			S_CAS3: begin
