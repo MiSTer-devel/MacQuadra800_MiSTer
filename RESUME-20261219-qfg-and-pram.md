@@ -35,6 +35,19 @@ still need a run with vasm.
 - **Character selection stalls** after the hero leaves the pedestal, on the
   old and fixed cores **and on QEMU's q800** with the same disk, with either
   sound driver line in `Resource.cfg`. Not specific to this core; cause unknown.
-- The speed-up after a battle was not reproduced or examined.
-- A timing-clean build: see the seed results in the `.qsf` comment block and
-  `scratch/walk_20261218/walk.log`.
+- GitHub issues (read 2026-12-19, nothing posted): #2 (32-bit setting lost on
+  a core reload) fits the PRAM fix: the lost odd bytes break the XPRAM
+  signature; not tried on 7.5.5. #3 (After Dark 3.0 DOS Shell, error 4 =
+  zero divide, 68040 only) may be the CPU fix; no copy here to try. #5 (black
+  screen) is the scaler fault, guard b5e79ee in this build, unproven. #1
+  (1024p) needs the reporter's ini and monitor. #4 is a feature.
+- The release gate.
+
+## 2026-12-19, later: area, a clean seed and the multi-screen test
+
+Area, code only (50b2570, 73d33ff): 93 % to 90-91 %, 305 registers fewer, cycle
+counts of 19 self-test programs equal to c0afcce. Seeds 38, 21 and 33 all
+fitted; 33 is timing clean. On `.143`: town gate, two forest screens, the snow,
+back to town, the guild hall street, the magic shop, out again, north, a goblin
+battle (Mac ticks 60.2/s during and after it), restore, and a timed walk equal
+to a fresh boot's. The speed-up and hang after a battle did not occur.
