@@ -36,7 +36,7 @@ if [ "${CPU_TEST_RELEASE:-0}" = 1 ]; then
 fi
 
 echo "== assembling test programs =="
-for t in t_integer t_exceptions t_mmu t_bitfield_mmu t_bitfield_cache t_moves_fc t_moves_next t_aux_copyout t_movem_restart t_atcprobe t_fpu_frames t_fpu_resume t_cache t_fpu t_fpu_addr t_branch_early t_loops_irq t_refill_load t_lea_d16 t_lea_fault bench_loop pipe_bench branch_bench; do
+for t in t_integer t_exceptions t_mmu t_bitfield_mmu t_bitfield_cache t_moves_fc t_moves_next t_aux_copyout t_store_read_dreg t_movem_restart t_atcprobe t_fpu_frames t_fpu_resume t_cache t_fpu t_fpu_addr t_branch_early t_loops_irq t_refill_load t_lea_d16 t_lea_fault bench_loop pipe_bench branch_bench; do
 	$VASM -Fbin -m68040 -no-opt -o "$WORK/$t.bin" "asm/$t.s" >/dev/null
 	python3 bin2hex.py "$WORK/$t.bin" "$WORK/$t.hex"
 done
@@ -104,7 +104,7 @@ run bus16_gap    "$WORK/tb_bus16.vvp"
 run bus_timeout  "$WORK/tb_timeout.vvp"
 run cache_snoop  "$WORK/tb_snoop.vvp"
 run cache_xstore "$WORK/tb_xstore.vvp"
-for t in integer exceptions mmu bitfield_mmu bitfield_cache moves_fc moves_next aux_copyout movem_restart atcprobe fpu_frames fpu_resume cache fpu fpu_addr branch_early loops_irq refill_load lea_d16 lea_fault; do
+for t in integer exceptions mmu bitfield_mmu bitfield_cache moves_fc moves_next aux_copyout store_read_dreg movem_restart atcprobe fpu_frames fpu_resume cache fpu fpu_addr branch_early loops_irq refill_load lea_d16 lea_fault; do
 	run "$t" "$WORK/tb_prog.vvp" "+prog=$WORK/t_$t.hex"
 done
 

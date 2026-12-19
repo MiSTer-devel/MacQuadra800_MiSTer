@@ -2040,7 +2040,15 @@ task mem_issue;
         // Select the destination base/index while the source is being read.
         // Skip any source extension consumed on this edge; the three-bit
         // queue index wraps at eight words. Do not consume destination words.
-        if (!mgo_wr && mgo_ret == S_PIPE_SDONE && p_src == SK_MEM &&
+        // Not from S_MWR: a read issued there is the read-after-store handoff
+        // (retire_store_read), and these registered fields still describe the
+        // store that is retiring.  After a MOVE <mem>,d8(An,Xn) this took the
+        // word behind the NEXT instruction for that MOVE's extension word and
+        // put its top nibble on port B over apply_record's n_p_dreg, so
+        // "cmp.w 20(a3),d7 / bne.b" ($66xx) compared D6 (Quest for Glory's
+        // path finder never ended; t_store_read_dreg).  2026-12-18
+        if (state == S_MWR) begin end
+        else if (!mgo_wr && mgo_ret == S_PIPE_SDONE && p_src == SK_MEM &&
             p_dst == DK_MEM && exec_kind == EK_ALU &&
             alu_op == `AP040_ALU_MOVE && !p_rmw && dst_mode_r == 3'b110 &&
             epf_ready_pc && !epf_flushed && epf_count > {2'd0,epf_pop} &&
