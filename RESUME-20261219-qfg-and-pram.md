@@ -28,7 +28,7 @@ still need a run with vasm.
   build passed that sequence and eight more walks.
 - PRAM: loaded, saved and reloaded with every odd byte intact. Whether those
   loads hit the in-reset window was not measured; the bench covers that.
-- Not run: the release gate (8.1, A/UX, CD audio).
+- The release gate ran on the later seed 33 build, below.
 
 ## Open
 
@@ -41,7 +41,7 @@ still need a run with vasm.
   zero divide, 68040 only) may be the CPU fix; no copy here to try. #5 (black
   screen) is the scaler fault, guard b5e79ee in this build, unproven. #1
   (1024p) needs the reporter's ini and monitor. #4 is a feature.
-- The release gate.
+- CD audio by ear, the one gate item an operator cannot do.
 
 ## 2026-12-19, later: area, a clean seed and the multi-screen test
 
@@ -51,3 +51,13 @@ fitted; 33 is timing clean. On `.143`: town gate, two forest screens, the snow,
 back to town, the guild hall street, the magic shop, out again, north, a goblin
 battle (Mac ticks 60.2/s during and after it), restore, and a timed walk equal
 to a fresh boot's. The speed-up and hang after a battle did not occur.
+
+## Release gate on seed 33 (`2671c7d9`), 2026-12-19 07:25-07:44, on copies of the disks
+
+- Mac OS 8.1: Finder within 60 s of the load; mouse and keyboard; idle 181 s at
+  60.15 ticks/s; Special, Shut Down to the safe screen (`mac_shutdown.sh` rc 0).
+- CD (ToneTest.cue): "Audio CD 1" mounts; 01 to 20 over 20 s of wall time, Pause
+  held 26, Resume to 32, Stop to 00:00; the .bin read at 176 KB/s. Not heard.
+- A/UX 3.1, 32 MB: Finder by 100 s, no "unreadable" dialog, CommandShell
+  (`uname`, `df`, `bc -l`), guest clock 89 s over 89 s, `shutdown -h now` to
+  "You may now switch off" between +104 and +121 s.
