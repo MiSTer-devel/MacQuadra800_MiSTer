@@ -41,7 +41,7 @@ still need a run with vasm.
   zero divide, 68040 only) may be the CPU fix; no copy here to try. #5 (black
   screen) is the scaler fault, guard b5e79ee in this build, unproven. #1
   (1024p) needs the reporter's ini and monitor. #4 is a feature.
-- CD audio by ear, the one gate item an operator cannot do.
+- Released as `releases/MacQuadra800_20261219.rbf` (the user heard the CD audio).
 
 ## 2026-12-19, later: area, a clean seed and the multi-screen test
 
@@ -57,7 +57,7 @@ to a fresh boot's. The speed-up and hang after a battle did not occur.
 - Mac OS 8.1: Finder within 60 s of the load; mouse and keyboard; idle 181 s at
   60.15 ticks/s; Special, Shut Down to the safe screen (`mac_shutdown.sh` rc 0).
 - CD (ToneTest.cue): "Audio CD 1" mounts; 01 to 20 over 20 s of wall time, Pause
-  held 26, Resume to 32, Stop to 00:00; the .bin read at 176 KB/s. Not heard.
+  held 26, Resume to 32, Stop to 00:00; the .bin read at 176 KB/s. Heard by the user.
 - A/UX 3.1, 32 MB: Finder by 100 s, no "unreadable" dialog, CommandShell
   (`uname`, `df`, `bc -l`), guest clock 89 s over 89 s, `shutdown -h now` to
   "You may now switch off" between +104 and +121 s.
