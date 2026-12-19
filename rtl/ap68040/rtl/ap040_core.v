@@ -5431,8 +5431,11 @@ always @(posedge clk) begin
 	sgo = 0;
 	rfw_now = 0; rfw_now_a = 4'd0;
 	igo = 0; igo_n = 2'd0; igo_ret = 8'd0;
-	xgo = 0; xgo_vec = 8'd0; xgo_fmt = 4'd0; xgo_spc = 32'd0; xgo_addr = 32'd0;
-	mgo = 0; mgo_wr = 0; mgo_sz = 2'd0; mgo_ret = 8'd0; mgo_a = 32'd0; mgo_d = 32'd0;
+	// The idle values are the ones most call sites pass (read only while the
+	// request flag is set): a site that passes the idle value adds no leg to
+	// the selector.  (2026-12-19)
+	xgo = 0; xgo_vec = `AP040_VEC_FLINE; xgo_fmt = 4'd0; xgo_spc = pc_i; xgo_addr = 32'd0;
+	mgo = 0; mgo_wr = 0; mgo_sz = `AP040_SZ_L; mgo_ret = 8'd0; mgo_a = cx; mgo_d = alu_res;
 	brf_seed_n  = 4'd0;
 	brf_seed_req = 0;
 	brf_seed_a  = 5'bxxxxx; // Unused unless brf_seed_req assigns a valid target.
@@ -5547,7 +5550,7 @@ always @(posedge clk) begin
 		tr_t1 <= 0; tr_t0 <= 0; t0_force <= 0;
 	end
 	else if (ce) begin
-		rf_we <= 0;
+		rf_we <= 0; rf_wdata <= cx;   // idle value: see the carriers above
 		aux_we <= 0;
 		md_start <= 0;
 		fpu_req <= 0; fpu_crwe <= 0; fpu_fmwe <= 0; fpu_iawe <= 0;
