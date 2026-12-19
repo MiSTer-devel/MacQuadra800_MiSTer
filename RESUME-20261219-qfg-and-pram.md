@@ -1,0 +1,40 @@
+# Resume: Quest for Glory (CPU) and the PRAM load (RTC), 2026-12-19
+
+Asked by the user on 2026-12-18: why Quest for Glory I hangs on `.143`, then
+whether NVRAM settings are saved correctly, with leave to build and test.
+
+## Fixed
+
+1. **CPU, `c0afcce`**: `mem_issue`'s MOVE destination preselect ran for the
+   read-after-store handoff with the retiring store's fields. After
+   `MOVE <mem>,d8(An,Xn)` the next instruction's register operand came from
+   the top nibble of the word behind it (`cmp.w 20(a3),d7 / bne.b` compared
+   D6). Now skipped from `S_MWR`. Test `t_store_read_dreg`; the game's own
+   routine (CODE 6, `$119e`) replayed in `tb_ap040_program` loops for ever on
+   the old core and ends on the new one, in all three suite legs.
+2. **PRAM, `b28e58f`**: the `.nvr` load lands while the machine is in reset,
+   and `rtc3430042`'s odd-byte register was held clear by that reset: every
+   odd PRAM byte lost when the load beats the 3 s backstop. `tb_rtc_pram`
+   step 8: 257 mismatches before, 0 after.
+
+CPU suite: 33 of 35 in each leg. `fpu` and `aux_copyout` fail the same way on
+the old core: vasm is not on this box and GNU as stood in for it, so both
+still need a run with vasm.
+
+## Hardware (`.143`, seed 21 test build, copies of the disk and PRAM)
+
+- Same save, same clicks on the magic-shop street: `20261002` crashed (PC
+  running at `$02000000`; not the captured path-list signature), the fixed
+  build passed that sequence and eight more walks.
+- PRAM: loaded, saved and reloaded with every odd byte intact. Whether those
+  loads hit the in-reset window was not measured; the bench covers that.
+- Not run: the release gate (8.1, A/UX, CD audio).
+
+## Open
+
+- **Character selection stalls** after the hero leaves the pedestal, on the
+  old and fixed cores **and on QEMU's q800** with the same disk, with either
+  sound driver line in `Resource.cfg`. Not specific to this core; cause unknown.
+- The speed-up after a battle was not reproduced or examined.
+- A timing-clean build: see the seed results in the `.qsf` comment block and
+  `scratch/walk_20261218/walk.log`.
