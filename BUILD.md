@@ -130,18 +130,9 @@ OSD opens (`docs/pram-nvr.md`). Without an image mounted the boot waits for a
 
 See `tools/misterdeploy/README.md` for the launcher's full flag set.
 
-> **The slot-0 seed does nothing today.** `MacQuadra800.sv`'s CONF_STR declares the disk
-> as `"S0,HDAVHD,Mount SCSI disk;"`. In MiSTer's option parser the letter after `S`
-> is a flag: `SC0` sets `store_name`, which is what makes the Main write and later
-> restore `config/<core>.s<N>`. A plain `S0` mounts identically when you pick a file
-> in the OSD, but the mount is never remembered — so `MacQuadra800.s0` is written by the
-> deploy and then ignored, and the disk must be mounted by hand every boot. Every
-> sibling core (`MacLC`, `MacLCII`, `MacIIvi`, `MacPlus`, `LBMacTwo`) uses `SC0`.
-> Changing `S0` → `SC0` needs a full rebuild; until then, mount from the OSD.
->
-> MGL is not a workaround: a `<file type="s" index="0" .../>` entry pointing at the
-> image is parsed by the Main (`type=S index=0 path=…`) but comes back `valid=F`
-> and no mount happens.
+The **HDD (SCSI ID 0)** entry uses `SC0`, which tells Main to save and
+restore the mount using `config/MacQuadra800.s0`. Older builds with a plain
+`S0` entry require mounting the disk manually after each core load.
 
 ### Main SCSI disk
 
@@ -216,7 +207,7 @@ roll the machine back and lose the newly installed software. The MiSTer's own im
 the authoritative base from here on.
 
 If you point the mount at a different filename, change `SEED_MOUNT_REL` in
-`scripts/local.env` to match — or just remount from the OSD (`Mount SCSI disk`), which
+`scripts/local.env` to match — or just remount from the OSD (**HDD (SCSI ID 0)**), which
 rewrites `config/MacQuadra800.s0` itself.
 
 ## Testing on hardware

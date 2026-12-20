@@ -64,55 +64,53 @@ localparam CONF_STR = {
 	// what makes the Main offer the MIDI mode, and the mode it reports back in
 	// uart_mode is what gates the user-port MIDI-in merge on serialIn below.
 	"MacQuadra800;UART57600:115200,MIDI;",
-	// SC0, not S0: the letter after S is a flag, and 'C' is what sets
-	// store_name in the Main's option parser -- i.e. what makes MiSTer write
-	// config/MacQuadra800.s0 and re-mount the image on the next core start. With a
-	// plain S0 the mount works but is forgotten every boot, so the disk had to
-	// be picked from the OSD by hand each time and the deploy's slot-0 seed was
-	// inert. Every sibling Mac core (MacLC, MacLCII, MacIIvi, MacPlus,
-	// LBMacTwo) uses SC0 for this reason.
-	"SC0,HDAVHD,Mount SCSI disk 0;",
-	"SC1,HDAVHD,Mount SCSI disk 1;",
-	// slot 2 is the 512-byte PRAM image (rtl/rtc3430042.sv's XPRAM): loaded
-	// before the machine leaves reset, saved back when the guest changes it
-	"SC2,NVR,Mount PRAM;",
-	// slot 4 is the CD-ROM (SCSI ID 3).  CUE/BIN/CHD need the Main fork's
-	// Mac CD layer (support/mac/mac_cdrom.cpp), which serves them as a flat
-	// 2048-byte-sector disc plus a TOC blob; ISO/TOAST work on a stock Main.
-	"SC4,ISOTO*CUEBINCHD,Mount CD-ROM;",
+	// SC keeps the image mounts across core loads. Keep slot numbers stable.
+	"SC0,HDAVHD,HDD (SCSI ID 0);",
+	"SC1,HDAVHD,HDD (SCSI ID 1);",
 	"-;",
-	"O[4:3],RAM (on reset),32MB,64MB,128MB;",
-	// The monitor on the DA-15.  The ROM samples the DAFB sense lines once
-	// at boot and QuickDraw lays out for that geometry, so this is latched
-	// under reset like the RAM size (MacLC does the same).
-`ifndef VIDEO_512_OFF
-	"O[5],Monitor (on reset),13in 640x480,12in 512x384;",
-`endif
-	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
-	"O[13:12],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
-	// Built-in Ethernet (rtl/sonic_mbx.sv + the Main fork's support/mac).  Off by
-	// default: the machine is then bit for bit the one without it.  The core reads
-	// only [6]; the interface choice is the Main's.  The guest's MAC is 08:00:07 +
-	// the last three octets of the MiSTer's own, so there is nothing else to set.
-`ifndef ETHERNET_OFF
+	// CUE/BIN/CHD need Main's Mac CD layer. ISO/TOAST work on stock Main.
+	"SC4,ISOTO*CUEBINCHD,CD-ROM (SCSI ID 3);",
 	"-;",
-	"O[6],Ethernet (on reset),Off,On;",
-	"O[8:7],Net interface,eth0,eth1,wlan0,tap0;",
+	"O[4:3],Memory,32 MB,64 MB,128 MB;",
 	"-;",
-	"O[46:44],ADB controller (on reset),Gravis GamePad,None,Gravis MouseStick II,Gravis Firebird,SideWinder 3D Pro;",
-	"O[47],Stick moves pointer,No,Yes;",
-`endif
-	"-;",
-	"T[0],Reset;",
-	"R[0],Reset and close OSD;",
-	"-;",
-	"P1,MT32-pi;",
+
+	"P1,Audio & Video;",
 	"P1-;",
+`ifndef VIDEO_512_OFF
+	"P1O[5],Monitor,640x480,512x384;",
+`endif
+	"P1O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+	"P1O[13:12],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+	"P1-;",
+	"P1-,MT32-pi;",
 	"P1O[35],Use MT32-pi,Yes,No;",
-	"P1O[36],Synth,Munt,FluidSynth;",
-	"P1O[38:37],Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
-	"P1O[41:39],SoundFont,0,1,2,3,4,5,6,7;",
-	"P1O[43:42],Show Info,No,Yes,LCD-On,LCD-Auto;",
+	"H1P1O[36],Synthesizer,Munt,FluidSynth;",
+	"H2P1O[38:37],Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
+	"H3P1O[41:39],SoundFont,0,1,2,3,4,5,6,7;",
+	"H1P1O[43:42],Show info,No,Yes,LCD-On,LCD-Auto;",
+
+	"P2,Input;",
+	"P2-;",
+	"P2O[51:48],Mouse Speed,8,9,10,11,12,13,14,15,16,1,2,3,4,5,6,7;",
+	"P2O[52],Swap Alt/Win keys,No,Yes;",
+	"P2-;",
+	"P2O[46:44],ADB controller,Gravis GamePad,None,Gravis MouseStick II,Gravis Firebird,SideWinder 3D Pro;",
+	"P2O[47],Stick moves pointer,No,Yes;",
+
+	"P3,Advanced;",
+	"P3-;",
+	"P3F0,ROM,Load ROM;",
+	"P3-;",
+	"P3SC2,NVR,PRAM image;",
+`ifndef ETHERNET_OFF
+	"P3-;",
+	"P3O[6],Ethernet,Off,On;",
+	// Main handles the interface selection. Only Ethernet enable needs reset.
+	"P3O[8:7],Network interface,eth0,eth1,wlan0,tap0;",
+`endif
+	"-;",
+	"h0-,Changes pending;",
+	"R[0],Apply and reset;",
 	// "Show Info = Yes" popup strings, indexed 1-based by mt32_info_disp
 	"I,",
 	"MT32-pi: SoundFont #0,",
@@ -136,6 +134,11 @@ localparam CONF_STR = {
 
 wire  [1:0] buttons;
 wire [127:0] status;
+wire osd_pending;
+// H1 hides synth controls, H2 hides Munt ROM, H3 hides SoundFont.
+// h0 hides the pending banner when the active settings match the menu.
+wire [15:0] osd_mask = {12'd0, status[35] | ~status[36], status[35] | status[36],
+                        status[35], osd_pending};
 wire [10:0] ps2_key;
 wire [24:0] ps2_mouse;
 wire [31:0] joystick_0;                    // [3:0] R L D U, [11:4] the J buttons
@@ -208,6 +211,7 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(VDNUM), .BLKSZ(2)) hps_io
 
 	.buttons(buttons),
 	.status(status),
+	.status_menumask(osd_mask),
 
 	// MT32-pi "Show Info = Yes" OSD popup (CONF_STR "I," strings, 1-based)
 	.info_req(mt32_info_req),
@@ -689,6 +693,14 @@ wire [2:0] adb_joy_mode = (adb_joy_osd == 3'd0) ? 3'd3 :    // Gravis GamePad (d
 reg  [2:0] adb_joy_cfg = 3'd0;
 always @(posedge clk_sys) if (reset) adb_joy_cfg <= adb_joy_mode;
 wire [51:0] adb_joy = {status[47], adb_joy_cfg, joystick_r_analog_0, joystick_l_analog_0, joystick_0[15:0]};
+
+// Compare decoded values so reverting a change also removes the reminder.
+assign osd_pending = ram_cfg != ram_cfg_osd || adb_joy_cfg != adb_joy_mode ||
+`ifndef VIDEO_512_OFF
+                     mon_12in != status[5] ||
+`endif
+                     eth_ena != ((SONIC_EN != 0) && status[6]);
+
 wire [11:0] eth_mem_addr;
 wire        eth_mem_rd, eth_mem_we;
 wire [63:0] eth_mem_wdata;
@@ -747,6 +759,8 @@ quadra800 #(.RAM_ADDR_BITS(RAM_ADDR_BITS), .CDROM(CDROM_EN), .SONIC(SONIC_EN)) m
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
 	.adb_joy(adb_joy),
+	.mouse_speed(status[51:48]),
+	.swap_alt_win(status[52]),
 	.timestamp(TIMESTAMP),
 	.pram_h_we(pram_h_we),
 	.pram_h_addr(pram_h_addr),
