@@ -114,6 +114,8 @@ module quadra800
 	// ADB input devices
 	input  [10:0] ps2_key,
 	input  [24:0] ps2_mouse,
+	input   [3:0] mouse_speed,
+	input         swap_alt_win,
 	input  [51:0] adb_joy,       // ADB game controller: {cfg[3:0], r_analog, l_analog, joystick_0[15:0]} (adb.sv)
 
 	// Unix seconds from the HPS, for the RTC
@@ -437,6 +439,8 @@ iosb #(.CDROM(CDROM)) iosb (
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
 	.adb_joy(adb_joy),
+	.mouse_speed(mouse_speed),
+	.swap_alt_win(swap_alt_win),
 	.timestamp(timestamp),
 	.pram_h_we(pram_h_we),
 	.pram_h_addr(pram_h_addr),

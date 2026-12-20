@@ -25,6 +25,8 @@ reg   [1:0] st = 2'b11;                   // {ST1, ST0}: idle
 reg   [7:0] din = 0;
 reg         din_stb = 0;
 reg  [24:0] ps2_mouse = 0;
+reg   [3:0] mouse_speed = 0;
+reg         swap_alt_win = 0;
 reg  [51:0] adb_joy = 0;
 reg  [10:0] ps2_key = 0;
 wire        int_n;
@@ -40,6 +42,7 @@ adb dut (
 	.capslock(),
 	.ps2_mouse(ps2_mouse), .ps2_key(ps2_key),
 	.adb_joy(adb_joy),
+	.mouse_speed(mouse_speed), .swap_alt_win(swap_alt_win),
 	.resp_pending(resp_pending), .dbg_adb(), .mouse_has_event_o()
 );
 
@@ -162,6 +165,29 @@ task joy_rx(input [2:0] mode, input signed [7:0] x, input signed [7:0] y,
 	end
 endtask
 
+task motion(input signed [8:0] x, input signed [8:0] y, input button);
+	begin
+		ps2_mouse = {~ps2_mouse[24], y[7:0], x[7:0], 2'b00, y[8], x[8], 3'b000, button};
+		tick(80);
+	end
+endtask
+
+task modifier(input [8:0] scan, input [6:0] code);
+	begin
+		ps2_key = {~ps2_key[10], 1'b1, scan};
+		tick(10);
+		swap_alt_win = ~swap_alt_win; // change while held
+		ps2_key = {~ps2_key[10], 1'b0, scan};
+		tick(10);
+		swap_alt_win = ~swap_alt_win;
+		talk(4'd2, 0, 2);
+		expect_len("modifier", 2);
+		expect_byte("modifier down", 0, {1'b0, code});
+		expect_byte("modifier up", 1, {1'b1, code});
+	end
+endtask
+
+integer i, speed;
 initial begin
 	// ---------------- joystick absent ----------------
 	joy(3'd0, 1'b0, 0, 0, 0, 0);
@@ -178,12 +204,50 @@ initial begin
 	command(8'h92); set_st(S_IDLE);              // reserved 0010 at the mouse
 	expect_none("Flush leaves the mouse moved", 4'd3, 2'd3);
 	expect_reg3("mouse at 9", 4'd9, 8'h01);
-	ps2_mouse = {1'b1, 8'd0, 8'd5, 8'h01};         // +5 X, button down
+	// Nine host counts per divisor yield five ADB counts on each axis.
+	for (i = 0; i < 16; i = i + 1) begin
+		mouse_speed = i[3:0];
+		speed = ((i + 7) % 16) + 1;
+		motion(9 * speed, 9 * speed, 1);
+		talk(9, 0, 2);
+		expect_len("mouse Talk 0", 2);
+		expect_byte("button down, dy -5", 0, 8'h7b);
+		expect_byte("dx +5", 1, 8'h85);
+	end
+	mouse_speed = 0;
+	motion(0, 0, 0);
+	talk(9, 0, 2);
+	expect_byte("button up", 0, 8'h80);
+	motion(-14, -14, 0);
+	expect_none("sub-count", 9, 0);
+	motion(-1, -1, 0);
+	talk(9, 0, 2);
+	expect_byte("fraction dy +1", 0, 8'h81);
+	expect_byte("fraction dx -1", 1, 8'hff);
+	motion(14, 0, 0);
+	mouse_speed = 9; // speed 1
 	tick(20);
-	talk(4'd9, 2'd0, 2);
-	expect_len("mouse Talk 0", 2);
-	expect_byte("mouse Talk 0", 0, 8'h00);         // button down, dy 0
-	expect_byte("mouse Talk 0", 1, 8'h85);         // dx +5
+	expect_none("speed change at rest", 9, 0);
+	motion(180, 0, 0);
+	command(8'h91); set_st(S_IDLE);
+	expect_none("flush queued motion", 9, 0);
+	motion(180, 180, 0);
+	talk(9, 0, 2);
+	expect_byte("clamp dy", 0, 8'hc0);
+	expect_byte("clamp dx", 1, 8'hbf);
+	tick(80);
+	talk(9, 0, 2);
+	expect_byte("remaining dy", 0, 8'hdc);
+	expect_byte("remaining dx", 1, 8'ha5);
+	mouse_speed = 0;
+	for (i = 0; i < 2; i = i + 1) begin
+		swap_alt_win = i[0];
+		modifier(9'h011, swap_alt_win ? 7'h3a : 7'h37);
+		modifier(9'h111, swap_alt_win ? 7'h3a : 7'h37);
+		modifier(9'h11f, swap_alt_win ? 7'h37 : 7'h3a);
+		modifier(9'h127, swap_alt_win ? 7'h37 : 7'h3a);
+	end
+	swap_alt_win = 0;
 	expect_none("no joystick at 3", 4'd3, 2'd0);
 
 	// ---------------- MouseStick II ----------------
@@ -402,7 +466,8 @@ initial begin
 	expect_none("SideWinder no Talk 1", 4'd4, 2'd1);
 
 	$display("tb_adb: %0d checks, %0d errors", checks, errors);
-	if (errors == 0) $display("PASS");
+	if (errors != 0) $fatal(1, "ADB checks failed");
+	$display("PASS");
 	$finish;
 end
 
