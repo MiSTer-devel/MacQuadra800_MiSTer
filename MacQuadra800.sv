@@ -72,6 +72,11 @@ localparam CONF_STR = {
 	"SC4,ISOTO*CUEBINCHD,CD-ROM (SCSI ID 3);",
 	"-;",
 	"O[4:3],Memory,32 MB,64 MB,128 MB;",
+`ifndef ETHERNET_OFF
+	"O[6],Ethernet,Off,On;",
+	// Main handles the interface selection. Only Ethernet enable needs reset.
+	"O[8:7],Network interface,eth0,eth1,wlan0,tap0;",
+`endif
 	"-;",
 
 	"P1,Audio & Video;",
@@ -102,12 +107,6 @@ localparam CONF_STR = {
 	"P3F0,ROM,Load ROM;",
 	"P3-;",
 	"P3SC2,NVR,PRAM image;",
-`ifndef ETHERNET_OFF
-	"P3-;",
-	"P3O[6],Ethernet,Off,On;",
-	// Main handles the interface selection. Only Ethernet enable needs reset.
-	"P3O[8:7],Network interface,eth0,eth1,wlan0,tap0;",
-`endif
 	"-;",
 	"h0-,Changes pending;",
 	"R[0],Apply and reset;",
