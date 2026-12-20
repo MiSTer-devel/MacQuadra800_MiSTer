@@ -209,6 +209,8 @@ quadra800 #(.RAM_ADDR_BITS(RAM_ADDR_BITS), .SONIC(0)) machine (
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
 	.adb_joy(adb_joy),
+	.mouse_speed(4'd0),
+	.swap_alt_win(1'b0),
 
 	.img_mounted(img_mounted),
 	.img_size(img_size),

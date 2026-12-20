@@ -38,11 +38,15 @@ reg        osd_enable;
 reg        info = 0;
 reg  [8:0] infoh;
 reg  [8:0] infow;
-reg [21:0] infox;
-reg [21:0] infoy;
-reg [21:0] osd_h;
-reg [21:0] osd_t;
-reg [21:0] osd_w;
+// The counters below are sized for what they hold, not 22-24 bits each (the
+// module is instantiated twice): a line under 16384 video clocks and 4096
+// OSD pixels, a frame under 4096 lines, the info box at 12-bit coordinates
+// times at most 5.  (2026-12-19)
+reg [11:0] infox;
+reg [11:0] infoy;
+reg  [9:0] osd_h;
+reg  [9:0] osd_t;
+reg  [9:0] osd_w;
 
 reg  [1:0] rot = 0;
 
@@ -101,8 +105,8 @@ end
 
 (* direct_enable *) reg ce_pix;
 always @(posedge clk_video) begin
-	reg [21:0] cnt = 0;
-	reg [21:0] pixsz, pixcnt;
+	reg [13:0] cnt = 0;
+	reg  [5:0] pixsz, pixcnt;
 	reg deD;
 
 	cnt <= cnt + 1'd1;
@@ -115,19 +119,19 @@ always @(posedge clk_video) begin
 	if(~deD && de_in) cnt <= 0;
 
 	if(deD && ~de_in) begin
-		pixsz  <= (((cnt+1'b1) >> (9-rot[0])) > 1) ? (((cnt+1'b1) >> (9-rot[0])) - 1'd1) : 22'd0;
+		pixsz  <= (((cnt+1'b1) >> (9-rot[0])) > 1) ? (((cnt+1'b1) >> (9-rot[0])) - 1'd1) : 6'd0;
 		pixcnt <= 0;
 	end
 end
 
 reg  [2:0] osd_de;
 reg        osd_pixel;
-reg [21:0] v_cnt;
+reg [14:0] v_cnt;
 reg        v_cnt_h, v_cnt_1, v_cnt_2, v_cnt_3, v_cnt_4;
-reg [21:0] v_osd_start_h, v_osd_start_1, v_osd_start_2, v_osd_start_3, v_osd_start_4, v_osd_start_5;
-reg [21:0] v_info_start_h, v_info_start_1, v_info_start_2, v_info_start_3, v_info_start_4, v_info_start_5;
+reg [14:0] v_osd_start_h, v_osd_start_1, v_osd_start_2, v_osd_start_3, v_osd_start_4, v_osd_start_5;
+reg [14:0] v_info_start_h, v_info_start_1, v_info_start_2, v_info_start_3, v_info_start_4, v_info_start_5;
 
-wire [21:0] osd_h_hdr = (info || rot) ? osd_h : (osd_h + OSD_HDR);
+wire [14:0] osd_h_hdr = (info || rot) ? osd_h : (osd_h + OSD_HDR);
 
 // pipeline the comparisons a bit
 always @(posedge clk_video) if(ce_pix) begin
@@ -157,13 +161,13 @@ always @(posedge clk_video) begin
 	reg  [2:0] osd_div;
 	reg  [2:0] multiscan;
 	reg  [7:0] osd_byte; 
-	reg [23:0] h_cnt;
-	reg [21:0] dsp_width;
-	reg [21:0] osd_vcnt;
-	reg [21:0] h_osd_start;
-	reg [21:0] v_osd_start;
-	reg [21:0] osd_hcnt;
-	reg [21:0] osd_hcnt2;
+	reg [14:0] h_cnt;      // saturates: over 4 x dsp_width is the vertical blank
+	reg [11:0] dsp_width;
+	reg [11:0] osd_vcnt;
+	reg [13:0] h_osd_start;
+	reg [14:0] v_osd_start;
+	reg [11:0] osd_hcnt;
+	reg [11:0] osd_hcnt2;
 	reg        osd_de1,osd_de2;
 	reg  [1:0] osd_en;
 	reg        f1;
@@ -180,17 +184,17 @@ always @(posedge clk_video) begin
 		if (h_cnt == h_osd_start) begin
 			osd_de[0] <= osd_en[1] && osd_h && (
 		                  osd_vcnt[11] ? (osd_vcnt[7] && (osd_vcnt[6:0] >= 4) && (osd_vcnt[6:0] < 19)) :
-								(info && (rot == 3)) ? !osd_vcnt[21:8] :
+								(info && (rot == 3)) ? !osd_vcnt[11:8] :
 			               (osd_vcnt < osd_h)
 								);
 			osd_hcnt <= 0;
 			osd_hcnt2 <= 0;
-			if(info && rot == 1) osd_hcnt2 <= 22'd128-infoh;
+			if(info && rot == 1) osd_hcnt2 <= 12'd128-infoh;
 		end
 		if (osd_hcnt+1 == osd_w) osd_de[0] <= 0;
 
 		// falling edge of de
-		if(!de_in && deD) dsp_width <= h_cnt[21:0];
+		if(!de_in && deD) dsp_width <= h_cnt[11:0];
 
 		// rising edge of de
 		if(de_in && !deD) begin
@@ -243,7 +247,7 @@ always @(posedge clk_video) begin
 			end
 			if(v_osd_start == v_cnt) begin
 				{osd_div,osd_vcnt} <= 0;
-				if(info && rot == 3) osd_vcnt <= 22'd256-infow;
+				if(info && rot == 3) osd_vcnt <= 12'd256-infow;
 				else if(OSD_HDR && !rot) osd_vcnt <= {~info, 3'b000, ~info, 7'b0000000};
 			end
 		end

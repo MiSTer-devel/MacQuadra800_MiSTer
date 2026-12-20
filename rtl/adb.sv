@@ -29,6 +29,8 @@ module adb(
 	output reg       capslock,
 
 	input     [24:0] ps2_mouse,
+	input      [3:0] mouse_speed,
+	input            swap_alt_win,
 	input     [10:0] ps2_key,
 
 	// ADB game controller (docs/adb-joystick.md): {cfg[3:0] = {pointer,
@@ -296,6 +298,27 @@ always @(*) begin
 end
 assign _int = ~int_out;
 
+// Mac Plus ADB scaling: one 100-cpi ADB count costs 9 * speed / 5
+// host counts. Keep fifths between packets and drain one count per clock.
+// The four-bit menu index wraps from speed 16 to 1.
+wire [3:0] speed_minus_one = mouse_speed + 4'd7;
+wire signed [15:0] divisor = {12'd0, speed_minus_one} + 16'sd1;
+wire signed [15:0] unit = (divisor <<< 3) + divisor;
+reg signed [15:0] backlog_x, backlog_y;
+reg [3:0] last_speed;
+reg packet_button;
+
+// Bound queued motion if the guest stops polling.
+function automatic signed [15:0] enqueue(input signed [15:0] pending,
+                                       input signed [9:0] delta);
+	reg signed [16:0] sum;
+	begin
+		sum = pending + delta * 17'sd5;
+		enqueue = sum > 17'sd16383 ? 16'sd16383 :
+		          sum < -17'sd16383 ? -16'sd16383 : sum[15:0];
+	end
+endfunction
+
 // Process command and generate response
 // This mirrors Snow's process_cmd()
 task process_command;
@@ -313,6 +336,8 @@ task process_command;
 			kbdReg2 <= 16'hFFFF;
 			kbdFifoRd <= 0;
 			kbdFifoWr <= 0;
+			backlog_x <= 0;
+			backlog_y <= 0;
 			mouseX <= 0;
 			mouseY <= 0;
 			mouseButton <= 0;
@@ -339,6 +364,8 @@ task process_command;
 						kbdReg0 <= 16'hFFFF;
 					end
 					if (cmd_reg == 2'd1 && mouse_hit) begin
+						backlog_x <= 0;
+						backlog_y <= 0;
 						mouseX <= 0;
 						mouseY <= 0;
 						mouse_has_event <= 0;
@@ -593,6 +620,10 @@ always @(posedge clk) begin
 		kbdReg2 <= 16'hFFFF;
 		kbdFifoRd <= 0;
 		kbdFifoWr <= 0;
+		last_speed <= mouse_speed;
+		packet_button <= 0;
+		backlog_x <= 0;
+		backlog_y <= 0;
 		mouseX <= 0;
 		mouseY <= 0;
 		mouseButton <= 0;
@@ -611,6 +642,41 @@ always @(posedge clk) begin
 	end else if (clk_en) begin
 		adb_dout_strobe <= 0;
 		listen <= 0;
+
+		// Queue even during Talk. Hold the outgoing deltas stable in Command
+		// so the read clears only motion already included in its response.
+		last_speed <= mouse_speed;
+		if (mouseStrobe) packet_button <= mouseBtn;
+		// Discard old fractions on a speed change to avoid phantom movement.
+		if (mouseStrobe || mouse_speed != last_speed) begin
+			backlog_x <= enqueue(mouse_speed == last_speed ? backlog_x : 16'sd0,
+			                     mouseStrobe ? $signed({mouseXraw[8], mouseXraw}) : 10'sd0);
+			backlog_y <= enqueue(mouse_speed == last_speed ? backlog_y : 16'sd0,
+			                     mouseStrobe ? -$signed({mouseYraw[8], mouseYraw}) : 10'sd0);
+		end else if (st != ST_COMMAND) begin
+			if (backlog_x >= unit && mouseX != 7'h3f) begin
+				backlog_x <= backlog_x - unit;
+				mouseX <= mouseX + 1'b1;
+				mouse_has_event <= 1;
+			end else if (backlog_x <= -unit && mouseX != 7'h40) begin
+				backlog_x <= backlog_x + unit;
+				mouseX <= mouseX - 1'b1;
+				mouse_has_event <= 1;
+			end
+			if (backlog_y >= unit && mouseY != 7'h3f) begin
+				backlog_y <= backlog_y - unit;
+				mouseY <= mouseY + 1'b1;
+				mouse_has_event <= 1;
+			end else if (backlog_y <= -unit && mouseY != 7'h40) begin
+				backlog_y <= backlog_y + unit;
+				mouseY <= mouseY - 1'b1;
+				mouse_has_event <= 1;
+			end
+		end
+		if (st != ST_COMMAND && packet_button != mouseButton) begin
+			mouseButton <= packet_button;
+			mouse_has_event <= 1;
+		end
 
 		// Detect state transitions
 		if (st != st_prev) begin
@@ -693,21 +759,6 @@ always @(posedge clk) begin
 		if (keyStrobe && keyData[6:0] != 7'h7F) begin
 			kbdFifo[kbdFifoWr] <= keyData;
 			kbdFifoWr <= kbdFifoWr + 1'd1;
-		end
-
-		// PS2 mouse input handling
-		if (mouseStrobe && (mouseXraw != 9'd0 || mouseYraw != 9'd0 || mouseBtn != mouseButton)) begin
-			// Clamp mouse deltas to 7-bit signed range
-			if (~mouseXraw[8] & |mouseXraw[7:6]) mouseX <= 7'h3F;
-			else if (mouseXraw[8] & ~mouseXraw[6]) mouseX <= 7'h40;
-			else mouseX <= mouseXraw[6:0];
-
-			if (~mouseYraw[8] & |mouseYraw[7:6]) mouseY <= 7'h40;
-			else if (mouseYraw[8] & ~mouseYraw[6]) mouseY <= 7'h3F;
-			else mouseY <= -mouseYraw[6:0];
-
-			mouseButton <= mouseBtn;
-			mouse_has_event <= 1;
 		end
 	end
 end
@@ -807,10 +858,13 @@ reg       kstb_s2;
 (* preserve *) reg [9:0] keyRaw_s1, keyRaw_s2; // scan code [8:0] + press [9]
 reg [7:0] keyData;
 wire      press = keyRaw_s2[9];
+// A release must use the mapping from the press, even after a live OSD edit.
+reg [3:0] modifier_swap;
 wire      capslock_key = (keyRaw_s2[8:0] == 'h58);
 
 always @(posedge clk) begin
 	if (reset) begin
+		modifier_swap <= 0;
 		kstb_s1 <= ps2_key[10];
 		kstb_s2 <= ps2_key[10];
 		kstb_s3 <= ps2_key[10];
@@ -847,7 +901,10 @@ always @(posedge clk) begin
 			  9'h00e: keyData[6:0] <= 7'h32;	//~ (`)
 			  9'h00f: keyData[6:0] <= 7'h7F;
 			  9'h010: keyData[6:0] <= 7'h7F;
-			  9'h011: keyData[6:0] <= 7'h37;	//LEFT ALT (command)
+			  9'h011: begin
+				  if (press) modifier_swap[0] <= swap_alt_win;
+				  keyData[6:0] <= (press ? swap_alt_win : modifier_swap[0]) ? 7'h3A : 7'h37; // Alt
+			  end
 			  9'h012: keyData[6:0] <= 7'h38;	//LEFT SHIFT
 			  9'h013: keyData[6:0] <= 7'h7F;
 			  9'h014: keyData[6:0] <= 7'h36;	//CTRL
@@ -1103,7 +1160,10 @@ always @(posedge clk) begin
 			  9'h10e: keyData[6:0] <= 7'h7F;
 			  9'h10f: keyData[6:0] <= 7'h7F;
 			  9'h110: keyData[6:0] <= 7'h7F;
-			  9'h111: keyData[6:0] <= 7'h37;	//RIGHT ALT (command)
+			  9'h111: begin
+				  if (press) modifier_swap[1] <= swap_alt_win;
+				  keyData[6:0] <= (press ? swap_alt_win : modifier_swap[1]) ? 7'h3A : 7'h37; // Alt
+			  end
 			  9'h112: keyData[6:0] <= 7'h7F;
 			  9'h113: keyData[6:0] <= 7'h7F;
 			  9'h114: keyData[6:0] <= 7'h7F;
@@ -1117,7 +1177,10 @@ always @(posedge clk) begin
 			  9'h11c: keyData[6:0] <= 7'h7F;
 			  9'h11d: keyData[6:0] <= 7'h7F;
 			  9'h11e: keyData[6:0] <= 7'h7F;
-			  9'h11f: keyData[6:0] <= 7'h3A;	//WINDOWS OR APPLICATION KEY (option)
+			  9'h11f: begin
+				  if (press) modifier_swap[2] <= swap_alt_win;
+				  keyData[6:0] <= (press ? swap_alt_win : modifier_swap[2]) ? 7'h37 : 7'h3A; // Win
+			  end
 			  9'h120: keyData[6:0] <= 7'h7F;
 			  9'h121: keyData[6:0] <= 7'h7F;
 			  9'h122: keyData[6:0] <= 7'h7F;
@@ -1125,7 +1188,10 @@ always @(posedge clk) begin
 			  9'h124: keyData[6:0] <= 7'h7F;
 			  9'h125: keyData[6:0] <= 7'h7F;
 			  9'h126: keyData[6:0] <= 7'h7F;
-			  9'h127: keyData[6:0] <= 7'h7F;
+			  9'h127: begin
+				  if (press) modifier_swap[3] <= swap_alt_win;
+				  keyData[6:0] <= (press ? swap_alt_win : modifier_swap[3]) ? 7'h37 : 7'h3A; // Win
+			  end
 			  9'h128: keyData[6:0] <= 7'h7F;
 			  9'h129: keyData[6:0] <= 7'h7F;
 			  9'h12a: keyData[6:0] <= 7'h7F;

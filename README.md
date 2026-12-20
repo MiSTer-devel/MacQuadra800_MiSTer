@@ -112,9 +112,28 @@ Quartus Prime 17.0 Lite. Build from Git bash (not WSL). The design sits at
 - `SCSI_TRACE` in the `.qsf` makes a debug build that takes over the serial
   port; it must stay commented out for anything released.
 
-The core mounts its boot ROM from `games/MacQuadra800/boot.rom` and the SCSI
-disks from OSD slots `S0` / `S1`, the CD-ROM from `S4`; `BUILD.md` covers
-seeding them and the disk images.
+## On-screen display
+
+Mount disks under **HDD (SCSI ID 0)** and **HDD (SCSI ID 1)**, and discs
+under **CD-ROM (SCSI ID 3)**. The image slots remain 0, 1 and 4. See
+[BUILD.md](BUILD.md) for disk setup.
+
+- On the main page, use **Ethernet** to enable networking and **Network
+  interface** to select eth0, eth1, wlan0 or tap0.
+- **Audio & Video** groups Monitor, Aspect ratio, Scale and MT32-pi. Select
+  Munt to choose a ROM or FluidSynth to choose a SoundFont.
+- **Input** groups Mouse Speed, Swap Alt/Win keys, ADB controller and Stick
+  moves pointer. Mouse Speed follows the Mac Plus ADB scale. It starts at
+  8, runs through 16 (slowest), then wraps to 1 (fastest). By default Alt
+  sends Command and Windows sends Option. The swap affects both sides of
+  the keyboard. Mouse speed and key mapping change immediately.
+- **Advanced** lets you load a 1 MB Quadra 800 ROM or mount a PRAM image
+  (slot 2). Loading a ROM resets the machine.
+  Automatic startup still uses `games/MacQuadra800/boot.rom`.
+
+Changing Memory, Monitor, Ethernet enable or ADB controller shows
+**Changes pending**. Choose **Apply and reset** to restart with those
+settings and close the menu. Reverting all pending edits clears the reminder.
 
 ## Area: what each piece costs and how to leave it out
 

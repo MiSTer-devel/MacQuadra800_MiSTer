@@ -220,6 +220,25 @@ initial begin
 		errors = errors + 1;
 	end
 
+	// 8. the boot-time load: the platform holds the machine (and this chip)
+	//    in reset until the image has landed, so both bytes of every word
+	//    must land, and the host port must read, with nreset low.  Until
+	//    2026-12-18 the odd bytes were dropped here: every core start lost
+	//    half of the saved PRAM.
+	@(posedge clk); nreset <= 0;
+	repeat (5) @(posedge clk);
+	for (i = 0; i < 128; i = i + 1) host_write(i[6:0], ~pat(i[6:0]));
+	for (i = 0; i < 128; i = i + 1) begin
+		host_read(i[6:0], w); check16("host read in reset", w, ~pat(i[6:0]));
+	end
+	nreset <= 1;
+	repeat (10) @(posedge clk);
+	for (i = 0; i < 128; i = i + 1) begin
+		host_read(i[6:0], w); check16("host read after load in reset", w, ~pat(i[6:0]));
+	end
+	xp_read(8'h08, b); check8("guest byte $08 after load in reset", b, ~pat_lo(7'h04));
+	xp_read(8'h09, b); check8("guest byte $09 after load in reset", b, ~pat_hi(7'h04));
+
 	if (errors == 0) $display("tb_rtc_pram: ALL TESTS PASSED");
 	else begin $display("tb_rtc_pram: TEST FAILED (%0d errors)", errors); $fatal(1); end
 	$finish;
